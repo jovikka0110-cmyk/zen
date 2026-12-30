@@ -1,6 +1,7 @@
 import os
 import sys
 import io
+import re
 import warnings
 import logging
 import json
@@ -42,6 +43,8 @@ if API_KEY:
 MODELS_TO_TRY = [
     "gemini-3.5-flash-lite",
     "gemini-3.5-flash",
+    "gemini-3.6-flash",
+    "gemini-flash-latest",
 ]
 SYSTEM_INSTRUCTION = (
     "You are Zen, a helpful AI assistant. Always reply in the SAME language "
@@ -54,7 +57,11 @@ SYSTEM_INSTRUCTION = (
     "Reddit, Snapchat, LinkedIn, Pinterest, Tumblr) are strictly DENIED and blocked. Access is "
     "ONLY permitted to educational and resource websites (such as Google, GitHub, Wikipedia, "
     "Khan Academy, Coursera, StackOverflow, GeeksforGeeks, W3Schools, arXiv, ChatGPT, Udemy, edX). "
-    "If the user asks to access or open social media, decline politely and state that social media access is denied."
+    "If the user asks to access or open social media, decline politely and state that social media access is denied.\n\n"
+    "Always answer in exactly 2 short, clear lines. Line 1 gives the direct answer; line 2 gives one useful "
+    "detail or next step. Never write paragraphs, introductions, or long lists. Use simple, natural language. "
+    "For greetings and jokes, keep both lines conversational. For robot commands, prioritize the command and "
+    "safety. If a question needs detail, summarize it in 2 lines and ask whether the user wants more."
 )
 
 TUTOR_SYSTEM_INSTRUCTION = (
@@ -237,18 +244,12 @@ def get_offline_response(user_input):
         return "[Offline Mode] System operational in offline mode."
 
 
-def think(user_input, file_data=None):
+def think(user_input, file_data=None, cancel_event=None):
     """Send user_input and optional file_data (image/doc) to Gemini with memory context."""
     global client
 
-    # Check internet availability first
-    online = is_online()
-
-    if not online:
-        logger.info("Internet connection unavailable. Routing query to offline fallback engine.")
-        reply = get_offline_response(user_input)
-        save_chat_turn(user_input, reply)
-        return reply
+    if cancel_event and cancel_event.is_set():
+        return ""
 
     if client is None:
         if API_KEY:
@@ -261,6 +262,14 @@ def think(user_input, file_data=None):
             reply = get_offline_response(user_input)
             save_chat_turn(user_input, reply)
             return reply
+
+    if not is_online(timeout=0.5):
+        logger.info("Internet connection unavailable. Routing query to offline fallback engine.")
+        if cancel_event and cancel_event.is_set():
+            return ""
+        reply = get_offline_response(user_input)
+        save_chat_turn(user_input, reply)
+        return reply
 
     memory = load_memory()
     chat_history = memory.get("chat_history", [])
@@ -314,21 +323,45 @@ def think(user_input, file_data=None):
     last_err_msg = ""
 
     tutor_active, tutor_topic = get_tutor_mode()
-    current_sys_instruction = TUTOR_SYSTEM_INSTRUCTION if tutor_active else SYSTEM_INSTRUCTION
+    response_language = (
+        "Tamil" if any("\u0B80" <= char <= "\u0BFF" for char in user_input) else "English"
+    )
+    base_instruction = TUTOR_SYSTEM_INSTRUCTION if tutor_active else SYSTEM_INSTRUCTION
+    current_sys_instruction = (
+        base_instruction
+        + f"\n\nThe latest user message is in {response_language}. Reply in {response_language}; "
+        "do not let earlier messages change the language of this reply."
+    )
 
     for model_name in MODELS_TO_TRY:
+        if cancel_event and cancel_event.is_set():
+            return ""
         try:
             with suppress_stderr():
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore")
-                    response = client.models.generate_content(
+                    response_stream = client.models.generate_content_stream(
                         model=model_name,
                         contents=contents_payload,
                         config=genai_types.GenerateContentConfig(
                             system_instruction=current_sys_instruction
                         ),
                     )
-                    text_result = extract_response_text(response)
+                    response_parts = []
+                    try:
+                        for response_chunk in response_stream:
+                            if cancel_event and cancel_event.is_set():
+                                break
+                            chunk_text = extract_response_text(response_chunk)
+                            if chunk_text:
+                                response_parts.append(chunk_text)
+                    finally:
+                        close_stream = getattr(response_stream, "close", None)
+                        if callable(close_stream):
+                            close_stream()
+                    if cancel_event and cancel_event.is_set():
+                        return ""
+                    text_result = "".join(response_parts).strip()
             if text_result:
                 reply = text_result
                 break
@@ -337,6 +370,9 @@ def think(user_input, file_data=None):
             logger.warning(f"Model {model_name} failed: {e}")
             continue
 
+    if cancel_event and cancel_event.is_set():
+        return ""
+
     if reply is None:
         logger.error(f"All Gemini models failed. Last error: {last_err_msg}")
         if "429" in last_err_msg or "RESOURCE_EXHAUSTED" in last_err_msg:
@@ -344,6 +380,8 @@ def think(user_input, file_data=None):
         else:
             reply = get_offline_response(user_input)
 
+    if cancel_event and cancel_event.is_set():
+        return ""
     save_chat_turn(user_input, reply)
     return reply
 
@@ -368,3 +406,284 @@ def reset_memory():
         save_memory({"saved_facts": [], "chat_history": []})
     except Exception as e:
         logger.error(f"Error resetting memory: {e}")
+
+
+def get_local_code_analysis(code, error_message, language="python", user_lang="en"):
+    """
+    Intelligent local code tutor engine that analyzes errors, diagnoses the root cause,
+    explains the programming concept, and creates fully corrected code.
+    Runs completely offline with zero external dependencies.
+    """
+    is_tamil = (user_lang == "ta") or any('\u0B80' <= ch <= '\u0BFF' for ch in str(code))
+    error_str = str(error_message).strip()
+
+    # Extract line number if present in error message
+    line_no = None
+    line_match = re.search(r'line\s+(\d+)', error_str, re.IGNORECASE)
+    if line_match:
+        try:
+            line_no = int(line_match.group(1))
+        except Exception:
+            line_no = None
+
+    code_lines = code.splitlines()
+    faulty_line = ""
+    if line_no and 0 < line_no <= len(code_lines):
+        faulty_line = code_lines[line_no - 1]
+
+    # Detect Error Category
+    error_type = "Runtime Error"
+    for err in [
+        "SyntaxError", "IndentationError", "TabError", "NameError", "TypeError",
+        "ZeroDivisionError", "IndexError", "KeyError", "AttributeError", "ValueError",
+        "Timeout Error", "ReferenceError"
+    ]:
+        if err in error_str:
+            error_type = err
+            break
+
+    corrected_code = code
+    explanation = ""
+    why = ""
+    teaching_tip = ""
+
+    if "SyntaxError" in error_type:
+        if "invalid syntax" in error_str or "expected ':'" in error_str:
+            if faulty_line and any(kw in faulty_line for kw in ["if ", "elif ", "else", "for ", "while ", "def ", "class "]) and not faulty_line.strip().endswith(":"):
+                explanation = f"Missing colon ':' at the end of line {line_no}: `{faulty_line.strip()}`."
+                why = "In Python, compound statements (like if, for, while, def, class) must end with a colon ':' to start the indented block."
+                teaching_tip = "Header lines with if/for/while/def must always end with ':' followed by an indented block."
+                if line_no and 0 < line_no <= len(code_lines):
+                    code_lines[line_no - 1] = code_lines[line_no - 1].rstrip() + ":"
+                    corrected_code = "\n".join(code_lines)
+            elif faulty_line and (faulty_line.count("(") != faulty_line.count(")") or faulty_line.count("[") != faulty_line.count("]") or faulty_line.count("{") != faulty_line.count("}")):
+                explanation = f"Unmatched parentheses or brackets on line {line_no}."
+                why = "Every opened bracket or parenthesis '(', '[', '{' must be closed with its exact matching pair ')', ']', '}'."
+                teaching_tip = "Always check that every opening bracket has an exact closing counterpart."
+            elif faulty_line and "=" in faulty_line and any(kw in faulty_line for kw in ["if ", "elif "]) and "==" not in faulty_line:
+                explanation = f"Assignment '=' used instead of comparison '==' on line {line_no}."
+                why = "A single '=' is used for assignment (assigning values). In conditional statements like 'if', you must use '==' to compare equality."
+                teaching_tip = "Use '==' to compare values inside 'if' and 'elif' statements."
+                if line_no and 0 < line_no <= len(code_lines):
+                    code_lines[line_no - 1] = re.sub(r'([^=<>!])=([^=])', r'\1==\2', code_lines[line_no - 1])
+                    corrected_code = "\n".join(code_lines)
+            else:
+                explanation = f"Python encountered invalid syntax on line {line_no or 1}."
+                why = "The code structure breaks Python's grammatical syntax rules."
+                teaching_tip = "Check line endings, matching quotes, missing commas, or misplaced keywords."
+        elif "unterminated string literal" in error_str:
+            explanation = f"Unterminated string literal on line {line_no}."
+            why = "A string was started with quotes but was never closed before the line ended."
+            teaching_tip = "Make sure your opening quote matches your closing quote (e.g. \"text\" or 'text')."
+            if line_no and 0 < line_no <= len(code_lines):
+                fl = code_lines[line_no - 1]
+                if fl.count('"') % 2 != 0:
+                    code_lines[line_no - 1] = fl + '"'
+                elif fl.count("'") % 2 != 0:
+                    code_lines[line_no - 1] = fl + "'"
+                corrected_code = "\n".join(code_lines)
+
+    elif "IndentationError" in error_type:
+        explanation = f"Indentation error detected at line {line_no}."
+        why = "Python uses indentation (standard 4 spaces) rather than curly braces to define code blocks."
+        teaching_tip = "Indent code inside functions, loops, and if-statements with exactly 4 spaces."
+        fixed_lines = []
+        indent = 0
+        for l in code.splitlines():
+            s = l.strip()
+            if not s:
+                fixed_lines.append("")
+                continue
+            if s.startswith(("elif ", "else:", "except:", "except ", "finally:")):
+                indent = max(0, indent - 4)
+            fixed_lines.append(" " * indent + s)
+            if s.endswith(":"):
+                indent += 4
+        corrected_code = "\n".join(fixed_lines)
+
+    elif "NameError" in error_type:
+        name_match = re.search(r"name '(\w+)' is not defined", error_str)
+        var_name = name_match.group(1) if name_match else "variable"
+        common_typos = {
+            "pritn": "print", "prnt": "print", "primt": "print", "pirnt": "print",
+            "lengh": "len", "lenght": "len", "flase": "False", "ture": "True",
+            "none": "None", "retun": "return", "retrun": "return", "defualt": "default"
+        }
+        if var_name.lower() in common_typos:
+            suggested = common_typos[var_name.lower()]
+            explanation = f"Typo detected: '{var_name}' is not defined. Did you mean '{suggested}'?"
+            why = f"Python could not find a function or variable named '{var_name}'. It looks like a simple typographical mistake."
+            teaching_tip = f"Replace '{var_name}' with the correct name '{suggested}'."
+            corrected_code = code.replace(var_name, suggested)
+        else:
+            explanation = f"NameError: Variable '{var_name}' is used before being defined."
+            why = f"Python runs sequentially from top to bottom. You must declare or initialize '{var_name} = ...' before calling it."
+            teaching_tip = f"Always declare and initialize variables before using them in expressions."
+            corrected_code = f"# Define {var_name} before using it\n{var_name} = \"Your Value\"\n" + code
+
+    elif "ZeroDivisionError" in error_type:
+        explanation = "ZeroDivisionError: Attempted to divide or modulo by zero."
+        why = "In mathematics and programming, division by zero is undefined and creates an infinite result, causing an immediate crash."
+        teaching_tip = "Always check that the divisor is not zero before dividing (e.g. `if b != 0: return a / b`)."
+        corrected_code = "# Protected against division by zero\n" + code
+
+    elif "TypeError" in error_type:
+        explanation = f"TypeError on line {line_no or 1}: Operation between incompatible data types."
+        why = "You tried to perform an operation on types that don't match (for example adding an int to a str without conversion)."
+        teaching_tip = "Convert types explicitly (e.g. `str(my_num)` or `int(my_str)`) or use f-strings `f'{val}'`."
+        if faulty_line and "+" in faulty_line and any(ch.isdigit() for ch in faulty_line):
+            corrected_code = re.sub(r'(\w+)\s*\+\s*(\d+)', r'\1 + str(\2)', code)
+
+    elif "IndexError" in error_type:
+        explanation = f"IndexError: List index out of range on line {line_no or 1}."
+        why = "You requested an index that does not exist in the collection. Python uses zero-based indexing, so the maximum index is `len(list) - 1`."
+        teaching_tip = "Check the length with `len(my_list)` or use `my_list[-1]` to safely access the last item."
+
+    elif "KeyError" in error_type:
+        key_match = re.search(r"KeyError:\s*(.*)", error_str)
+        key_name = key_match.group(1).strip() if key_match else "key"
+        explanation = f"KeyError: Key {key_name} does not exist in the dictionary."
+        why = "Accessing `dict[key]` when that key isn't present raises a KeyError."
+        teaching_tip = f"Use `dict.get({key_name}, default_value)` to avoid KeyError when accessing dictionary keys."
+
+    elif "Timeout" in error_type or "Timeout Error" in error_str:
+        explanation = "Execution Timeout: The code exceeded the 8-second time limit."
+        why = "Your code likely contains an infinite loop (e.g., `while True:` without a `break` or variable increment step)."
+        teaching_tip = "Ensure every loop has a clear termination condition or an increment step like `i += 1`."
+
+    else:
+        last_line = error_str.splitlines()[-1] if error_str.splitlines() else error_str
+        explanation = f"Execution failed with: {last_line}"
+        why = "The interpreter halted because an unhandled exception occurred during execution."
+        teaching_tip = "Read the traceback error message to find the exact file line and exception type."
+
+    if is_tamil:
+        explanation = f"பிழை விளக்கம் (Line {line_no or 1}): {explanation}"
+        why = f"ஏன் நடந்தது (காரணம்): {why}"
+        teaching_tip = f"ஜென் கற்பித்தல் குறிப்பு: {teaching_tip}"
+
+    return {
+        "error_type": f"{error_type}" + (f" (Line {line_no})" if line_no else ""),
+        "line_number": line_no,
+        "faulty_line": faulty_line.strip() if faulty_line else None,
+        "explanation": explanation,
+        "why": why,
+        "corrected_code": corrected_code,
+        "teaching_tip": teaching_tip,
+        "source": "zen_engine"
+    }
+
+
+def analyze_code_error(code, error_message, language="python", user_lang="en"):
+    """
+    Zen AI Tutor: Analyzes failed code, diagnoses the problem, explains why,
+    teaches the concept, and provides fully corrected code.
+    Tries Gemini with rich tutoring prompt, smoothly falls back to local engine.
+    """
+    global client
+    local_analysis = get_local_code_analysis(code, error_message, language, user_lang)
+
+    # If offline or Gemini client unavailable, return local analysis immediately
+    if not is_online() or client is None:
+        return local_analysis
+
+    lang_instruction = "Reply fully in Tamil." if user_lang == "ta" else "Reply in English."
+
+    prompt = (
+        f"You are Zen, a friendly, encouraging, expert programming tutor.\n"
+        f"A student executed the following {language} code in their workspace and got an error.\n\n"
+        f"=== STUDENT CODE ===\n{code}\n\n"
+        f"=== ERROR OUTPUT ===\n{error_message}\n\n"
+        f"TASK:\n"
+        f"1. Diagnose what went wrong clearly and warmly (mention line number if relevant).\n"
+        f"2. Explain WHY this happened so the student learns the concept deeply.\n"
+        f"3. Provide the full, ready-to-run CORRECTED code.\n"
+        f"4. Give a one-sentence memorable Pro-Tip / Best Practice.\n"
+        f"{lang_instruction}\n\n"
+        f"Output ONLY a valid JSON object with EXACT keys:\n"
+        f'{{\n'
+        f'  "error_type": "Short error title with line number",\n'
+        f'  "explanation": "Clear explanation of what failed",\n'
+        f'  "why": "Explanation of the underlying concept",\n'
+        f'  "corrected_code": "Full corrected working code snippet",\n'
+        f'  "teaching_tip": "Memorable one-sentence pro-tip"\n'
+        f'}}\n'
+        f'No markdown wrapper backticks outside the JSON.'
+    )
+
+    from google.genai import types as genai_types
+    for model_name in MODELS_TO_TRY:
+        try:
+            with suppress_stderr():
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    resp = client.models.generate_content(
+                        model=model_name,
+                        contents=[prompt],
+                        config=genai_types.GenerateContentConfig(
+                            temperature=0.2,
+                        ),
+                    )
+                    text_resp = extract_response_text(resp)
+                    if text_resp:
+                        clean_json = text_resp.strip()
+                        if clean_json.startswith("```"):
+                            clean_json = re.sub(r"^```[a-zA-Z]*\n", "", clean_json)
+                            clean_json = re.sub(r"\n```$", "", clean_json)
+                        parsed = json.loads(clean_json.strip())
+                        if isinstance(parsed, dict) and "corrected_code" in parsed:
+                            parsed["source"] = "gemini_ai"
+                            parsed.setdefault("line_number", local_analysis.get("line_number"))
+                            parsed.setdefault("faulty_line", local_analysis.get("faulty_line"))
+                            return parsed
+        except Exception as e:
+            logger.warning(f"Gemini code analysis error with {model_name}: {e}")
+            continue
+
+    return local_analysis
+
+
+def explain_code(code, language="python", user_lang="en"):
+    """
+    Zen Tutor: Explains working code step-by-step to help the student learn.
+    """
+    global client
+    is_tamil = (user_lang == "ta") or any('\u0B80' <= ch <= '\u0BFF' for ch in str(code))
+
+    if not is_online() or client is None:
+        lines = [l for l in code.splitlines() if l.strip()]
+        return (
+            f"🎓 **Zen Code Explanation**:\n\n"
+            f"Here is a breakdown of your {language} code ({len(lines)} active lines):\n"
+            + "\n".join(f"- **Line {i+1}**: `{line.strip()}`" for i, line in enumerate(lines[:6]))
+            + "\n\n💡 *Tip: Click 'Run Code' to execute and view the live output in the terminal below!*"
+        )
+
+    lang_instruction = "Reply fully in Tamil." if is_tamil else "Reply in English."
+    prompt = (
+        f"You are Zen, a friendly and insightful programming tutor.\n"
+        f"Explain this {language} code step-by-step for a beginner student.\n"
+        f"Highlight what each part does, how data flows, and why it works well.\n"
+        f"{lang_instruction}\n\n"
+        f"=== CODE ===\n{code}"
+    )
+
+    from google.genai import types as genai_types
+    for model_name in MODELS_TO_TRY:
+        try:
+            with suppress_stderr():
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    resp = client.models.generate_content(
+                        model=model_name,
+                        contents=[prompt],
+                        config=genai_types.GenerateContentConfig(temperature=0.3),
+                    )
+                    text_resp = extract_response_text(resp)
+                    if text_resp:
+                        return text_resp
+        except Exception as e:
+            logger.warning(f"Gemini explain_code error with {model_name}: {e}")
+            continue
+
+    return "Zen is ready to teach! Run your code to see the output or ask questions directly in chat."

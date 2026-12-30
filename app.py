@@ -1,5 +1,12 @@
 import os
 import io
+import sys
+import re
+import time
+import threading
+import uuid
+import subprocess
+import tempfile
 from flask import Flask, request, jsonify, render_template, send_from_directory, send_file
 import main as jarvis_main
 import brain
@@ -8,6 +15,8 @@ import reminders
 frontend_dist = os.path.join(os.path.dirname(os.path.abspath(__file__)), "frontend", "dist")
 
 app = Flask(__name__, static_folder=frontend_dist, static_url_path="")
+active_chat_requests = {}
+active_chat_requests_lock = threading.Lock()
 
 @app.after_request
 def add_cors_headers(response):
@@ -30,33 +39,62 @@ def chat():
     data = request.get_json() or {}
     user_message = data.get("message", "")
     file_attachment = data.get("file", None)
+    request_id = data.get("request_id")
+    if not isinstance(request_id, str) or not request_id:
+        request_id = uuid.uuid4().hex
+    cancel_event = threading.Event()
+    with active_chat_requests_lock:
+        active_chat_requests[request_id] = cancel_event
 
-    file_data = None
-    if file_attachment and isinstance(file_attachment, dict):
-        try:
-            import base64
-            b64_str = file_attachment.get("data", "")
-            if "," in b64_str:
-                b64_str = b64_str.split(",", 1)[1]
-            raw_bytes = base64.b64decode(b64_str)
-            file_data = {
-                "bytes": raw_bytes,
-                "mime_type": file_attachment.get("mime_type", "image/png"),
-                "filename": file_attachment.get("filename", "attachment")
-            }
-        except Exception as e:
-            print(f"Error decoding base64 file attachment: {e}")
+    try:
+        file_data = None
+        if file_attachment and isinstance(file_attachment, dict):
+            try:
+                import base64
+                b64_str = file_attachment.get("data", "")
+                if "," in b64_str:
+                    b64_str = b64_str.split(",", 1)[1]
+                raw_bytes = base64.b64decode(b64_str)
+                file_data = {
+                    "bytes": raw_bytes,
+                    "mime_type": file_attachment.get("mime_type", "image/png"),
+                    "filename": file_attachment.get("filename", "attachment")
+                }
+            except Exception as e:
+                print(f"Error decoding base64 file attachment: {e}")
 
-    if not user_message and not file_data:
-        return jsonify({"reply": "I didn't receive anything."})
+        if not user_message and not file_data:
+            return jsonify({"reply": "I didn't receive anything."})
 
-    command = user_message.lower().strip() if user_message else "please describe this attached file/image"
-    reply = jarvis_main.respond(command, file_data=file_data)
+        command = user_message.lower().strip() if user_message else "please describe this attached file/image"
+        reply = jarvis_main.respond(command, file_data=file_data, cancel_event=cancel_event)
 
-    if reply is None:
-        reply = "Goodbye! (Note: closing this chat won't stop the server.)"
+        if cancel_event.is_set():
+            return jsonify({"cancelled": True, "reply": ""})
+        if reply is None:
+            reply = "Goodbye! (Note: closing this chat won't stop the server.)"
 
-    return jsonify({"reply": reply})
+        return jsonify({"reply": reply})
+    finally:
+        with active_chat_requests_lock:
+            if active_chat_requests.get(request_id) is cancel_event:
+                del active_chat_requests[request_id]
+
+
+@app.route("/api/chat/cancel", methods=["POST"])
+def cancel_chat():
+    data = request.get_json() or {}
+    request_id = data.get("request_id")
+    if not isinstance(request_id, str) or not request_id:
+        return jsonify({"error": "A request_id is required."}), 400
+
+    with active_chat_requests_lock:
+        cancel_event = active_chat_requests.get(request_id)
+    if cancel_event is None:
+        return jsonify({"cancelled": False}), 404
+
+    cancel_event.set()
+    return jsonify({"cancelled": True})
 
 
 
@@ -169,6 +207,157 @@ def api_tts():
 
 
 
+@app.route("/api/run-code", methods=["POST"])
+def run_code():
+    data = request.get_json() or {}
+    code = data.get("code", "")
+    language = data.get("language", "python").lower().strip()
+    user_lang = data.get("user_lang", "en")
+    auto_analyze = data.get("auto_analyze", True)
+
+    if not code.strip():
+        return jsonify({
+            "success": False,
+            "output": "",
+            "error": "No code provided to execute.",
+            "exit_code": 1,
+            "execution_time": 0
+        }), 400
+
+    # Security check: Block hazardous system execution commands in educational sandbox
+    dangerous_patterns = [
+        r"os\.system\s*\(\s*['\"]rmdir",
+        r"os\.system\s*\(\s*['\"]format",
+        r"shutil\.rmtree\s*\(\s*['\"]c:",
+        r"subprocess\.(Popen|run|call)\s*\(\s*\[?['\"]format",
+    ]
+    for pattern in dangerous_patterns:
+        if re.search(pattern, code, re.IGNORECASE):
+            return jsonify({
+                "success": False,
+                "output": "",
+                "error": "Security Alert: Potentially hazardous system command is blocked in educational workspace.",
+                "exit_code": 1,
+                "execution_time": 0
+            })
+
+    start_time = time.time()
+    stdout_text = ""
+    stderr_text = ""
+    exit_code = 0
+
+    try:
+        if language in ["python", "py"]:
+            with tempfile.NamedTemporaryFile(mode="w", suffix=".py", delete=False, encoding="utf-8") as tmp_file:
+                tmp_file.write(code)
+                tmp_path = tmp_file.name
+
+            try:
+                process = subprocess.run(
+                    [sys.executable, "-u", tmp_path],
+                    capture_output=True,
+                    text=True,
+                    timeout=8,
+                    cwd=os.path.dirname(os.path.abspath(__file__))
+                )
+                stdout_text = process.stdout
+                stderr_text = process.stderr
+                exit_code = process.returncode
+            finally:
+                if os.path.exists(tmp_path):
+                    try:
+                        os.remove(tmp_path)
+                    except Exception:
+                        pass
+
+        elif language in ["javascript", "js", "node"]:
+            with tempfile.NamedTemporaryFile(mode="w", suffix=".js", delete=False, encoding="utf-8") as tmp_file:
+                tmp_file.write(code)
+                tmp_path = tmp_file.name
+
+            try:
+                process = subprocess.run(
+                    ["node", tmp_path],
+                    capture_output=True,
+                    text=True,
+                    timeout=8
+                )
+                stdout_text = process.stdout
+                stderr_text = process.stderr
+                exit_code = process.returncode
+            except FileNotFoundError:
+                stderr_text = "Node.js executable was not found on system path to run JavaScript."
+                exit_code = 127
+            finally:
+                if os.path.exists(tmp_path):
+                    try:
+                        os.remove(tmp_path)
+                    except Exception:
+                        pass
+
+        elif language in ["html", "html/css"]:
+            stdout_text = "HTML / CSS rendered live in sandbox preview."
+            stderr_text = ""
+            exit_code = 0
+
+        else:
+            return jsonify({
+                "success": False,
+                "output": "",
+                "error": f"Language '{language}' execution is not supported. Please select Python or JavaScript.",
+                "exit_code": 1,
+                "execution_time": 0
+            }), 400
+
+    except subprocess.TimeoutExpired:
+        stderr_text = "Timeout Error: Code execution exceeded 8-second time limit (infinite loop or hanging process detected)."
+        exit_code = 124
+    except Exception as ex:
+        stderr_text = f"Execution Exception: {str(ex)}"
+        exit_code = 1
+
+    execution_time = round(time.time() - start_time, 3)
+    success = (exit_code == 0) and not stderr_text.strip()
+
+    # Clean temporary path artifacts in stderr to show student clean filenames
+    if stderr_text and 'tmp' in stderr_text:
+        stderr_text = re.sub(r'File ".*?\.py",\s*', 'File "workspace.py", ', stderr_text)
+        stderr_text = re.sub(r'File ".*?\.js",\s*', 'File "workspace.js", ', stderr_text)
+
+    analysis = None
+    if not success and auto_analyze:
+        try:
+            analysis = brain.analyze_code_error(code, stderr_text, language=language, user_lang=user_lang)
+        except Exception as e:
+            analysis = brain.get_local_code_analysis(code, stderr_text, language=language, user_lang=user_lang)
+
+    return jsonify({
+        "success": success,
+        "output": stdout_text,
+        "error": stderr_text,
+        "exit_code": exit_code,
+        "execution_time": execution_time,
+        "zen_analysis": analysis
+    })
+
+
+@app.route("/api/explain-code", methods=["POST"])
+def explain_code_endpoint():
+    data = request.get_json() or {}
+    code = data.get("code", "")
+    language = data.get("language", "python")
+    user_lang = data.get("user_lang", "en")
+
+    if not code.strip():
+        return jsonify({"explanation": "No code provided to explain."}), 400
+
+    try:
+        explanation = brain.explain_code(code, language=language, user_lang=user_lang)
+        return jsonify({"explanation": explanation})
+    except Exception as e:
+        return jsonify({"explanation": f"Zen explanation unavailable: {e}"}), 500
+
+
 # Catch-all route to serve Vite built assets or React routing
 @app.route("/<path:path>")
 def serve_static(path):
@@ -186,4 +375,8 @@ if __name__ == "__main__":
     print("==================================================\n")
     import webbrowser
     webbrowser.open("http://localhost:5000")
-    app.run(host="0.0.0.0", port=5000, debug=True)
+    app.run(
+        host="0.0.0.0",
+        port=int(os.getenv("PORT", "5000")),
+        debug=os.getenv("FLASK_DEBUG", "0") == "1"
+    )

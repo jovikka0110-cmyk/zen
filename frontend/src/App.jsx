@@ -23,9 +23,17 @@ import {
   Globe,
   GraduationCap,
   Code,
-  Play
+  Play,
+  Terminal,
+  AlertTriangle,
+  CheckCircle,
+  Lightbulb,
+  Wand2,
+  HelpCircle,
+  Square
 } from 'lucide-react';
 import zenLogo from './assets/zen_logo.jpeg';
+import AiCatPet from './AiCatPet';
 import './App.css';
 
 export default function App() {
@@ -41,6 +49,8 @@ export default function App() {
   const [isSpeakMode, setIsSpeakMode] = useState(false);
   const [speechLang, setSpeechLang] = useState('auto'); // 'auto' | 'ta-IN' | 'en-US'
   const [isLoading, setIsLoading] = useState(false);
+  const [isStopping, setIsStopping] = useState(false);
+  const [isSpeaking, setIsSpeaking] = useState(false);
   const [ttsEnabled, setTtsEnabled] = useState(true);
   const [attachedFile, setAttachedFile] = useState(null); // { filename, mimeType, dataBase64, previewUrl, size }
   const [status, setStatus] = useState({ online: true, facts_count: 0, reminders_count: 0, tutor_mode: false });
@@ -48,8 +58,16 @@ export default function App() {
   const [notesList, setNotesList] = useState('');
   const [copiedIndex, setCopiedIndex] = useState(null);
   const [mobileTab, setMobileTab] = useState('chat'); // 'chat' | 'reminders' | 'notes' | 'controls'
-  const [codeContent, setCodeContent] = useState('# Hands-On Python Practice\n\ndef greet(name):\n    return f"Hello, {name}!"\n\nprint(greet("Jarvis"))');
+  const [codeContent, setCodeContent] = useState('# Hands-On Python Practice\n\ndef greet(name):\n    return f"Hello, {name}!"\n\nprint(greet("Zen"))');
   const [isWorkspaceOpen, setIsWorkspaceOpen] = useState(false);
+  const [codeLanguage, setCodeLanguage] = useState('python'); // 'python' | 'javascript' | 'html'
+  const [isRunningCode, setIsRunningCode] = useState(false);
+  const [codeOutput, setCodeOutput] = useState(null); // { success, output, error, exit_code, execution_time, zen_analysis }
+  const [fixApplied, setFixApplied] = useState(false);
+  const [terminalCopied, setTerminalCopied] = useState(false);
+
+  const [isCoding, setIsCoding] = useState(false);
+  const codingTimeoutRef = useRef(null);
 
   const chatEndRef = useRef(null);
   const recognitionRef = useRef(null);
@@ -57,6 +75,19 @@ export default function App() {
   const isSpeakModeRef = useRef(false);
   const isLoadingRef = useRef(false);
   const isSpeakingRef = useRef(false);
+  const activeChatRequestRef = useRef(null);
+  const ttsAbortControllerRef = useRef(null);
+  const audioObjectUrlRef = useRef(null);
+
+  // Handle live coding activity tracking for AI Cat Pet
+  const handleCodeChange = (e) => {
+    setCodeContent(e.target.value);
+    setIsCoding(true);
+    if (codingTimeoutRef.current) clearTimeout(codingTimeoutRef.current);
+    codingTimeoutRef.current = setTimeout(() => {
+      setIsCoding(false);
+    }, 2500);
+  };
 
   // Sync refs with state
   useEffect(() => {
@@ -269,10 +300,54 @@ export default function App() {
     }
   };
 
+  const stopSpeech = () => {
+    ttsAbortControllerRef.current?.abort();
+    ttsAbortControllerRef.current = null;
+    if (window.currentAudio) {
+      window.currentAudio.pause();
+      window.currentAudio.removeAttribute('src');
+      window.currentAudio.load();
+      window.currentAudio = null;
+    }
+    if (audioObjectUrlRef.current) {
+      URL.revokeObjectURL(audioObjectUrlRef.current);
+      audioObjectUrlRef.current = null;
+    }
+    if ('speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+    isSpeakingRef.current = false;
+    setIsSpeaking(false);
+  };
+
+  const stopCurrentProcess = async () => {
+    const requestId = activeChatRequestRef.current;
+    if (!isLoading || !requestId) {
+      stopSpeech();
+      return;
+    }
+
+    setIsStopping(true);
+    try {
+      const response = await fetch('/api/chat/cancel', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ request_id: requestId })
+      });
+      if (!response.ok) {
+        throw new Error(`Stop request failed with status ${response.status}`);
+      }
+    } catch (error) {
+      console.error("Could not stop the current response:", error);
+      setIsStopping(false);
+    }
+  };
+
   // Male Voice Speech Output (Tamil & English) with Hands-Free Speak Mode Auto-Restart
-  const speakText = (text) => {
+  const speakText = async (text) => {
     if (!ttsEnabled) {
       isSpeakingRef.current = false;
+      setIsSpeaking(false);
       if (isSpeakModeRef.current) {
         setTimeout(startListening, 600);
       }
@@ -290,47 +365,92 @@ export default function App() {
 
     if (!cleanText) {
       isSpeakingRef.current = false;
+      setIsSpeaking(false);
       if (isSpeakModeRef.current) {
         setTimeout(startListening, 600);
       }
       return;
     }
 
-    try {
+    stopSpeech();
+    const controller = new AbortController();
+    ttsAbortControllerRef.current = controller;
+    isSpeakingRef.current = true;
+    setIsSpeaking(true);
+    stopListening();
+
+    const fallback = () => {
+      if (ttsAbortControllerRef.current === controller) {
+        ttsAbortControllerRef.current = null;
+      }
       if (window.currentAudio) {
         window.currentAudio.pause();
+        window.currentAudio.removeAttribute('src');
+        window.currentAudio.load();
+        window.currentAudio = null;
       }
-      isSpeakingRef.current = true;
-      stopListening();
+      if (audioObjectUrlRef.current) {
+        URL.revokeObjectURL(audioObjectUrlRef.current);
+        audioObjectUrlRef.current = null;
+      }
+      fallbackWebSpeech(cleanText);
+    };
 
-      const audio = new Audio(`/api/tts?text=${encodeURIComponent(cleanText)}`);
+    try {
+      const response = await fetch('/api/tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: cleanText }),
+        signal: controller.signal
+      });
+      if (!response.ok) {
+        throw new Error(`Speech service returned ${response.status}`);
+      }
+      const audioUrl = URL.createObjectURL(await response.blob());
+      if (controller.signal.aborted) {
+        URL.revokeObjectURL(audioUrl);
+        return;
+      }
+      audioObjectUrlRef.current = audioUrl;
+
+      const audio = new Audio(audioUrl);
       window.currentAudio = audio;
-
-      audio.onended = () => {
+      const finishAudio = (resumeListening = true) => {
+        if (window.currentAudio === audio) {
+          window.currentAudio = null;
+        }
+        if (audioObjectUrlRef.current === audioUrl) {
+          URL.revokeObjectURL(audioUrl);
+          audioObjectUrlRef.current = null;
+        }
+        if (ttsAbortControllerRef.current === controller) {
+          ttsAbortControllerRef.current = null;
+        }
         isSpeakingRef.current = false;
-        if (isSpeakModeRef.current) {
+        setIsSpeaking(false);
+        if (resumeListening && isSpeakModeRef.current) {
           setTimeout(startListening, 400);
         }
       };
 
+      audio.onended = finishAudio;
       audio.onerror = () => {
-        console.warn("Audio element error, trying fallback WebSpeech");
+        console.warn("Audio playback failed, trying browser speech synthesis.");
+        finishAudio(false);
         fallbackWebSpeech(cleanText);
       };
-
-      audio.play().catch(err => {
-        console.warn("Audio play error, using WebSpeech fallback:", err);
-        fallbackWebSpeech(cleanText);
-      });
-    } catch (e) {
-      console.warn("Audio stream error:", e);
-      fallbackWebSpeech(cleanText);
+      await audio.play();
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      console.warn("Audio request or playback failed, trying browser speech synthesis:", error);
+      fallback();
     }
   };
 
   const fallbackWebSpeech = (cleanText) => {
     if (!('speechSynthesis' in window)) {
       isSpeakingRef.current = false;
+      setIsSpeaking(false);
       if (isSpeakModeRef.current) {
         setTimeout(startListening, 500);
       }
@@ -338,6 +458,7 @@ export default function App() {
     }
     window.speechSynthesis.cancel();
     isSpeakingRef.current = true;
+    setIsSpeaking(true);
     stopListening();
 
     const isTamil = /[\u0B80-\u0BFF]/.test(cleanText);
@@ -359,6 +480,7 @@ export default function App() {
 
     utterance.onend = () => {
       isSpeakingRef.current = false;
+      setIsSpeaking(false);
       if (isSpeakModeRef.current) {
         setTimeout(startListening, 400);
       }
@@ -366,6 +488,7 @@ export default function App() {
 
     utterance.onerror = () => {
       isSpeakingRef.current = false;
+      setIsSpeaking(false);
       if (isSpeakModeRef.current) {
         setTimeout(startListening, 400);
       }
@@ -440,6 +563,8 @@ export default function App() {
     if (fileInputRef.current) fileInputRef.current.value = '';
 
     const userTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const requestId = crypto.randomUUID();
+    activeChatRequestRef.current = requestId;
     const newMessages = [
       ...messages, 
       { 
@@ -459,6 +584,7 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ 
           message: messageText,
+          request_id: requestId,
           file: currentFile ? {
             data: currentFile.dataBase64,
             mime_type: currentFile.mimeType,
@@ -467,6 +593,7 @@ export default function App() {
         })
       });
       const data = await response.json();
+      if (data.cancelled) return;
       const replyText = data.reply || "No response generated.";
       const zenTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
@@ -483,6 +610,10 @@ export default function App() {
         setTimeout(startListening, 1000);
       }
     } finally {
+      if (activeChatRequestRef.current === requestId) {
+        activeChatRequestRef.current = null;
+      }
+      setIsStopping(false);
       setIsLoading(false);
     }
   };
@@ -509,6 +640,67 @@ export default function App() {
     navigator.clipboard.writeText(text);
     setCopiedIndex(idx);
     setTimeout(() => setCopiedIndex(null), 2000);
+  };
+
+  // Run code in workspace backend and display output below
+  const handleRunCode = async (codeToRun = codeContent) => {
+    if (!codeToRun.trim() || isRunningCode) return;
+    setIsRunningCode(true);
+
+    try {
+      const response = await fetch('/api/run-code', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          code: codeToRun,
+          language: codeLanguage,
+          user_lang: speechLang === 'ta-IN' ? 'ta' : 'en',
+          auto_analyze: true
+        })
+      });
+
+      const data = await response.json();
+      setCodeOutput(data);
+    } catch (err) {
+      setCodeOutput({
+        success: false,
+        output: '',
+        error: `Execution connection error: ${err.message}`,
+        exit_code: 1,
+        execution_time: 0,
+        zen_analysis: {
+          error_type: "Connection Failure",
+          explanation: "Could not communicate with the Python execution server.",
+          why: "Check that the server is online and reachable on port 5000.",
+          corrected_code: codeToRun,
+          teaching_tip: "Ensure your Flask server is running in the background."
+        }
+      });
+    } finally {
+      setIsRunningCode(false);
+    }
+  };
+
+  // 1-Click apply fix to editor
+  const handleApplyFix = (correctedCode) => {
+    if (!correctedCode) return;
+    setCodeContent(correctedCode);
+    setFixApplied(true);
+    setTimeout(() => setFixApplied(false), 2500);
+  };
+
+  // Forward error analysis to chat with Zen
+  const handleDiscussInChat = (analysis) => {
+    if (!analysis) return;
+    const msg = `Zen, teach me more about this ${analysis.error_type || 'error'}: "${analysis.explanation || ''}". How do I avoid this?`;
+    handleSend(msg);
+  };
+
+  // Line-by-line explanation from Zen
+  const handleExplainCurrentCode = () => {
+    if (!codeContent.trim() || isLoading) return;
+    const prompt = `Please analyze, explain and teach this ${codeLanguage} code step-by-step for a student:\n\n\`\`\`${codeLanguage}\n${codeContent}\n\`\`\``;
+    handleSend(prompt);
   };
 
   const quickActions = [
@@ -739,33 +931,108 @@ export default function App() {
                   <span>Interactive Code Workspace</span>
                 </div>
                 <div className="code-workspace-actions">
-                  <button type="button" className="code-lang-btn" onClick={() => setCodeContent('# Python Hands-On Practice\n\ndef greet(name):\n    return f"Hello, {name}!"\n\nprint(greet("Jarvis"))')}>Python</button>
-                  <button type="button" className="code-lang-btn" onClick={() => setCodeContent('// JavaScript Hands-On Practice\n\nfunction calculate(a, b) {\n    return a * b;\n}\n\nconsole.log(calculate(5, 10));')}>JavaScript</button>
-                  <button type="button" className="code-lang-btn" onClick={() => setCodeContent('<!-- HTML/CSS Hands-On Practice -->\n<div class="card">\n  <h1>Hello Jarvis!</h1>\n</div>')}>HTML/CSS</button>
-                  <button type="button" className="code-clear-btn" onClick={() => setCodeContent('')} title="Clear Code Workspace"><Trash2 size={13} /></button>
-                  <button type="button" className="code-clear-btn" onClick={() => setIsWorkspaceOpen(false)} title="Close Workspace Panel" style={{ background: 'rgba(255,255,255,0.08)', color: '#FFF' }}><X size={14} /></button>
+                  <button 
+                    type="button" 
+                    className={`code-lang-btn ${codeLanguage === 'python' ? 'active' : ''}`} 
+                    onClick={() => {
+                      setCodeLanguage('python');
+                      setCodeContent('# Python Hands-On Practice\n\ndef greet(name):\n    return f"Hello, {name}!"\n\nprint(greet("Zen"))');
+                      setCodeOutput(null);
+                    }}
+                  >
+                    Python
+                  </button>
+                  <button 
+                    type="button" 
+                    className={`code-lang-btn ${codeLanguage === 'javascript' ? 'active' : ''}`} 
+                    onClick={() => {
+                      setCodeLanguage('javascript');
+                      setCodeContent('// JavaScript Hands-On Practice\n\nfunction calculate(a, b) {\n    return a * b;\n}\n\nconsole.log("Result:", calculate(5, 12));');
+                      setCodeOutput(null);
+                    }}
+                  >
+                    JavaScript
+                  </button>
+                  <button 
+                    type="button" 
+                    className={`code-lang-btn ${codeLanguage === 'html' ? 'active' : ''}`} 
+                    onClick={() => {
+                      setCodeLanguage('html');
+                      setCodeContent('<!-- HTML/CSS Practice -->\n<div style="background: #121827; padding: 20px; border-radius: 12px; color: #00F2FE;">\n  <h2>Hello from Zen!</h2>\n  <p>Practice HTML and CSS interactively.</p>\n</div>');
+                      setCodeOutput(null);
+                    }}
+                  >
+                    HTML/CSS
+                  </button>
+                  <button 
+                    type="button" 
+                    className="code-clear-btn" 
+                    onClick={() => { setCodeContent(''); setCodeOutput(null); }} 
+                    title="Clear Code Workspace"
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                  <button 
+                    type="button" 
+                    className="code-clear-btn" 
+                    onClick={() => setIsWorkspaceOpen(false)} 
+                    title="Close Workspace Panel" 
+                    style={{ background: 'rgba(255,255,255,0.08)', color: '#FFF' }}
+                  >
+                    <X size={14} />
+                  </button>
                 </div>
               </div>
-              <textarea 
-                className="code-editor-textarea"
-                value={codeContent}
-                onChange={(e) => setCodeContent(e.target.value)}
-                placeholder="// Write or paste your multi-line code here hands-on...\n// Then click 'Run & Check Code with Jarvis'"
-                spellCheck="false"
-              />
+
+              {/* Code Editor Container */}
+              <div className="code-editor-wrapper">
+                <textarea 
+                  className="code-editor-textarea"
+                  value={codeContent}
+                  onChange={handleCodeChange}
+                  onFocus={() => setIsCoding(true)}
+                  onBlur={() => {
+                    if (codingTimeoutRef.current) clearTimeout(codingTimeoutRef.current);
+                    setIsCoding(false);
+                  }}
+                  onKeyDown={(e) => {
+                    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                      e.preventDefault();
+                      handleRunCode();
+                    }
+                  }}
+                  placeholder="// Write or paste your multi-line code here hands-on...\n// Press Ctrl+Enter or click 'Run Code' below to execute live"
+                  spellCheck="false"
+                />
+                {fixApplied && (
+                  <div className="fix-toast-indicator">
+                    <CheckCircle size={14} color="#00F5A0" />
+                    <span>Fix Applied to Workspace!</span>
+                  </div>
+                )}
+              </div>
+
+              {/* Workspace Action Toolbar */}
               <div className="code-workspace-footer">
                 <button 
                   type="button"
                   className="submit-code-btn"
-                  onClick={() => {
-                    if (!codeContent.trim()) return;
-                    const fullPrompt = `Please check my code hands-on:\n\n\`\`\`\n${codeContent}\n\`\`\``;
-                    handleSend(fullPrompt);
-                  }}
-                  disabled={isLoading || !codeContent.trim()}
+                  onClick={() => handleRunCode()}
+                  disabled={isRunningCode || !codeContent.trim()}
+                  title="Execute code live in workspace (Ctrl+Enter)"
                 >
-                  <Play size={14} />
-                  <span>Run & Check Code</span>
+                  {isRunningCode ? <span className="btn-spinner"></span> : <Play size={14} />}
+                  <span>{isRunningCode ? 'Running...' : 'Run Code'}</span>
+                </button>
+                <button 
+                  type="button"
+                  className="explain-code-btn"
+                  onClick={handleExplainCurrentCode}
+                  disabled={isLoading || !codeContent.trim()}
+                  title="Ask Zen to explain this code step-by-step"
+                >
+                  <Sparkles size={14} color="#00F2FE" />
+                  <span>Explain Code</span>
                 </button>
                 <button 
                   type="button"
@@ -773,9 +1040,169 @@ export default function App() {
                   onClick={() => handleSend("Give me a hint for the current hands-on coding task!")}
                   disabled={isLoading}
                 >
-                  <Sparkles size={14} color="#00F2FE" />
+                  <HelpCircle size={14} color="#FFD700" />
                   <span>Get Hint</span>
                 </button>
+              </div>
+
+              {/* Output Terminal & Live Execution Console (Below the Workspace) */}
+              <div className="workspace-terminal-container">
+                <div className="terminal-header-bar">
+                  <div className="terminal-title">
+                    <Terminal size={15} color="#00F2FE" />
+                    <span>Execution Output</span>
+                    {isRunningCode && (
+                      <span className="terminal-status-pill running">
+                        <span className="status-spinner"></span>
+                        Running...
+                      </span>
+                    )}
+                    {!isRunningCode && codeOutput && (
+                      <span className={`terminal-status-pill ${codeOutput.success ? 'success' : 'error'}`}>
+                        {codeOutput.success ? <CheckCircle size={12} /> : <AlertTriangle size={12} />}
+                        {codeOutput.success ? 'Success (Exit 0)' : `Error (Exit ${codeOutput.exit_code})`}
+                      </span>
+                    )}
+                    {codeOutput && codeOutput.execution_time !== undefined && (
+                      <span className="terminal-time-tag">
+                        <Clock size={11} /> {codeOutput.execution_time}s
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="terminal-actions">
+                    {codeOutput && (
+                      <>
+                        <button 
+                          type="button" 
+                          className="terminal-tool-btn" 
+                          onClick={() => {
+                            const textToCopy = (codeOutput.output || '') + (codeOutput.error || '');
+                            navigator.clipboard.writeText(textToCopy);
+                            setTerminalCopied(true);
+                            setTimeout(() => setTerminalCopied(false), 2000);
+                          }}
+                          title="Copy Output to Clipboard"
+                        >
+                          {terminalCopied ? <Check size={12} color="#00F5A0" /> : <Copy size={12} />}
+                          <span>{terminalCopied ? 'Copied' : 'Copy'}</span>
+                        </button>
+                        <button 
+                          type="button" 
+                          className="terminal-tool-btn" 
+                          onClick={() => setCodeOutput(null)}
+                          title="Clear Output Console"
+                        >
+                          <Trash2 size={12} />
+                          <span>Clear</span>
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                <div className="terminal-screen-body">
+                  {isRunningCode && (
+                    <div className="terminal-running-state">
+                      <div className="terminal-pulse-dot"></div>
+                      <span>Executing {codeLanguage} code...</span>
+                    </div>
+                  )}
+
+                  {!isRunningCode && !codeOutput && (
+                    <div className="terminal-placeholder">
+                      <span className="terminal-prompt">&gt;</span> Output will be shown here. Click <strong>"Run Code"</strong> or press <kbd>Ctrl+Enter</kbd>.
+                    </div>
+                  )}
+
+                  {!isRunningCode && codeOutput && (
+                    <div className="terminal-logs">
+                      {codeOutput.output && (
+                        <pre className="terminal-stdout">{codeOutput.output}</pre>
+                      )}
+                      {codeOutput.error && (
+                        <pre className="terminal-stderr">{codeOutput.error}</pre>
+                      )}
+                      {codeOutput.success && !codeOutput.output && (
+                        <div className="terminal-empty-success">
+                          <span className="terminal-prompt">&gt;</span> (Program executed successfully with no console output)
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Zen AI Error Analysis, Explanation & Teaching Card */}
+                {!isRunningCode && codeOutput && !codeOutput.success && codeOutput.zen_analysis && (
+                  <div className="zen-tutor-card">
+                    <div className="zen-tutor-header">
+                      <div className="zen-tutor-brand">
+                        <img src={zenLogo} alt="Zen" className="zen-tutor-avatar" />
+                        <div>
+                          <div className="zen-tutor-name">
+                            <span>Zen AI Tutor</span>
+                            <span className="zen-pill-badge">Error Diagnosis</span>
+                          </div>
+                          <div className="zen-error-pill">
+                            <AlertTriangle size={13} color="#FF4D4D" />
+                            <span>{codeOutput.zen_analysis.error_type || "Runtime Error"}</span>
+                          </div>
+                        </div>
+                      </div>
+                      <button 
+                        type="button" 
+                        className="discuss-chat-btn"
+                        onClick={() => handleDiscussInChat(codeOutput.zen_analysis)}
+                        title="Discuss this error further with Zen in chat"
+                      >
+                        <MessageSquare size={13} />
+                        <span>Discuss in Chat</span>
+                      </button>
+                    </div>
+
+                    <div className="zen-tutor-section">
+                      <div className="zen-section-title">
+                        <Sparkles size={14} color="#00F2FE" />
+                        <span>What Went Wrong:</span>
+                      </div>
+                      <p className="zen-section-text">{codeOutput.zen_analysis.explanation}</p>
+                    </div>
+
+                    {codeOutput.zen_analysis.why && (
+                      <div className="zen-tutor-section concept-box">
+                        <div className="zen-section-title">
+                          <Lightbulb size={14} color="#FFD700" />
+                          <span>Why This Happened (Lesson):</span>
+                        </div>
+                        <p className="zen-section-text">{codeOutput.zen_analysis.why}</p>
+                      </div>
+                    )}
+
+                    {codeOutput.zen_analysis.corrected_code && (
+                      <div className="zen-corrected-block">
+                        <div className="zen-code-topbar">
+                          <span>✨ Corrected Code:</span>
+                          <button 
+                            type="button" 
+                            className={`apply-fix-btn ${fixApplied ? 'applied' : ''}`}
+                            onClick={() => handleApplyFix(codeOutput.zen_analysis.corrected_code)}
+                            title="Replace editor code with this corrected version"
+                          >
+                            {fixApplied ? <Check size={13} /> : <Wand2 size={13} />}
+                            <span>{fixApplied ? 'Fix Applied to Editor!' : 'Apply Fix to Workspace'}</span>
+                          </button>
+                        </div>
+                        <pre className="zen-corrected-preview">{codeOutput.zen_analysis.corrected_code}</pre>
+                      </div>
+                    )}
+
+                    {codeOutput.zen_analysis.teaching_tip && (
+                      <div className="zen-pro-tip">
+                        <strong>💡 Zen Pro-Tip:</strong> {codeOutput.zen_analysis.teaching_tip}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -897,6 +1324,20 @@ export default function App() {
                   disabled={isLoading}
                 />
 
+                {(isLoading || isSpeaking) && (
+                  <button
+                    type="button"
+                    className="stop-btn"
+                    onClick={stopCurrentProcess}
+                    disabled={isStopping}
+                    title={isLoading ? "Stop the current response" : "Stop voice playback"}
+                    aria-label={isLoading ? "Stop response" : "Stop voice playback"}
+                  >
+                    <Square size={16} fill="currentColor" />
+                    <span>{isStopping ? 'Stopping...' : 'Stop'}</span>
+                  </button>
+                )}
+
                 <button 
                   type="button" 
                   className={`mic-btn ${isListening ? 'listening' : ''}`}
@@ -919,6 +1360,14 @@ export default function App() {
           </div>
         </section>
       </main>
+
+      {/* AI Cat Pet Companion */}
+      <AiCatPet 
+        isRunningCode={isRunningCode} 
+        codeOutput={codeOutput} 
+        isWorkspaceOpen={isWorkspaceOpen} 
+        isCoding={isCoding}
+      />
     </div>
   );
 }

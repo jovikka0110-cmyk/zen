@@ -1,0 +1,462 @@
+/* AI Cat Pet Styling */
+
+.ai-cat-pet-widget {
+  position: fixed;
+  bottom: 24px;
+  right: 28px;
+  z-index: 1000;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  user-select: none;
+  pointer-events: auto;
+  animation: catFadeIn 0.5s ease;
+}
+
+@keyframes catFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(15px) scale(0.9);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* Floating Heart Particles */
+.floating-heart {
+  position: absolute;
+  bottom: 80px;
+  font-size: 1.25rem;
+  pointer-events: none;
+  animation: floatUpHeart 1.2s forwards cubic-bezier(0.2, 0.8, 0.4, 1);
+  z-index: 1020;
+}
+
+@keyframes floatUpHeart {
+  0% {
+    opacity: 1;
+    transform: translateY(0) scale(0.6);
+  }
+
+  50% {
+    opacity: 0.9;
+    transform: translateY(-40px) scale(1.1);
+  }
+
+  100% {
+    opacity: 0;
+    transform: translateY(-80px) scale(0.8);
+  }
+}
+
+/* Speech Bubble */
+.cat-speech-bubble {
+  position: absolute;
+  bottom: 155px;
+  right: -10px;
+  min-width: 180px;
+  max-width: 270px;
+  background: rgba(15, 23, 42, 0.94);
+  border: 1px solid rgba(0, 242, 254, 0.4);
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.5), 0 0 16px rgba(0, 242, 254, 0.2);
+  backdrop-filter: blur(12px);
+  border-radius: 14px;
+  padding: 10px 14px;
+  cursor: pointer;
+  animation: popIn 0.25s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+  z-index: 1010;
+}
+
+@keyframes popIn {
+  from {
+    opacity: 0;
+    transform: scale(0.85) translateY(10px);
+  }
+
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.cat-bubble-content {
+  font-size: 0.85rem;
+  line-height: 1.45;
+  color: #F8FAFC;
+  font-family: var(--font-body, system-ui, sans-serif);
+  word-break: break-word;
+}
+
+.cat-bubble-close {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  background: none;
+  border: none;
+  color: rgba(255, 255, 255, 0.4);
+  font-size: 0.9rem;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+
+.cat-bubble-close:hover {
+  color: #FF7B72;
+}
+
+.cat-bubble-arrow {
+  position: absolute;
+  bottom: -7px;
+  right: 60px;
+  width: 12px;
+  height: 12px;
+  background: rgba(15, 23, 42, 0.92);
+  border-right: 1px solid rgba(0, 242, 254, 0.4);
+  border-bottom: 1px solid rgba(0, 242, 254, 0.4);
+  transform: rotate(45deg);
+}
+
+/* Avatar Container & Breathing Animation (Enlarged 1 Size Bigger: 135px x 135px) */
+.cat-avatar-container {
+  position: relative;
+  width: 135px;
+  height: 135px;
+  cursor: grab;
+  transition: transform 0.2s ease;
+  animation: catBreathing 3.6s ease-in-out infinite;
+  touch-action: none;
+}
+
+.cat-avatar-container:hover {
+  transform: scale(1.05) translateY(-2px);
+}
+
+.cat-avatar-container:active {
+  cursor: grabbing;
+  transform: scale(0.98);
+}
+
+@keyframes catBreathing {
+
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+
+  50% {
+    transform: translateY(-4px);
+  }
+}
+
+/* Cat Glow Aura */
+.cat-aura-glow {
+  position: absolute;
+  top: 15%;
+  left: 15%;
+  width: 70%;
+  height: 70%;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(0, 242, 254, 0.25) 0%, transparent 70%);
+  filter: blur(12px);
+  z-index: 0;
+  transition: all 0.4s ease;
+}
+
+.ai-cat-pet-widget.celebrating .cat-aura-glow {
+  background: radial-gradient(circle, rgba(255, 215, 0, 0.4) 0%, transparent 70%);
+  filter: blur(16px);
+}
+
+.ai-cat-pet-widget.happy .cat-aura-glow {
+  background: radial-gradient(circle, rgba(255, 119, 180, 0.35) 0%, transparent 70%);
+}
+
+.ai-cat-pet-widget.sleeping .cat-aura-glow {
+  background: radial-gradient(circle, rgba(142, 45, 226, 0.2) 0%, transparent 70%);
+}
+
+/* SVG Elements & Sub-Animations */
+.cat-svg-graphic {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  filter: drop-shadow(0 6px 16px rgba(0, 0, 0, 0.6));
+}
+
+/* Wagging Tail */
+.cat-tail {
+  transform-origin: 95px 105px;
+  animation: tailWag 3.2s ease-in-out infinite;
+}
+
+.ai-cat-pet-widget.happy .cat-tail,
+.ai-cat-pet-widget.celebrating .cat-tail {
+  animation: tailWagFast 1.2s ease-in-out infinite;
+}
+
+@keyframes tailWag {
+
+  0%,
+  100% {
+    transform: rotate(0deg);
+  }
+
+  50% {
+    transform: rotate(14deg);
+  }
+}
+
+@keyframes tailWagFast {
+
+  0%,
+  100% {
+    transform: rotate(-5deg);
+  }
+
+  50% {
+    transform: rotate(22deg);
+  }
+}
+
+/* Ear Twitching */
+.cat-ear.ear-left {
+  transform-origin: 40px 55px;
+  animation: earTwitchLeft 6s ease-in-out infinite;
+}
+
+.cat-ear.ear-right {
+  transform-origin: 100px 55px;
+  animation: earTwitchRight 7s ease-in-out infinite;
+}
+
+@keyframes earTwitchLeft {
+
+  0%,
+  94%,
+  100% {
+    transform: rotate(0deg);
+  }
+
+  96% {
+    transform: rotate(-8deg);
+  }
+
+  98% {
+    transform: rotate(4deg);
+  }
+}
+
+@keyframes earTwitchRight {
+
+  0%,
+  92%,
+  100% {
+    transform: rotate(0deg);
+  }
+
+  94% {
+    transform: rotate(8deg);
+  }
+
+  96% {
+    transform: rotate(-4deg);
+  }
+}
+
+/* Sleeping Zzz Floating Letters */
+.cat-sleeping-zzz {
+  position: absolute;
+  top: 10px;
+  right: 15px;
+  display: flex;
+  gap: 2px;
+  color: #00F5A0;
+  font-family: var(--font-heading, sans-serif);
+  font-weight: 700;
+  font-size: 0.85rem;
+  z-index: 5;
+  animation: zzzFloat 2.2s infinite ease-in-out;
+}
+
+.cat-sleeping-zzz span:nth-child(2) {
+  animation-delay: 0.3s;
+  font-size: 1rem;
+}
+
+.cat-sleeping-zzz span:nth-child(3) {
+  animation-delay: 0.6s;
+  font-size: 1.15rem;
+  color: #00F2FE;
+}
+
+@keyframes zzzFloat {
+
+  0%,
+  100% {
+    transform: translateY(0) scale(0.9);
+    opacity: 0.4;
+  }
+
+  50% {
+    transform: translateY(-8px) scale(1.1);
+    opacity: 1;
+  }
+}
+
+/* Pet Control Mini Action Toolbar */
+.cat-action-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
+  backdrop-filter: blur(10px);
+  padding: 4px 8px;
+  border-radius: 20px;
+  opacity: 0.6;
+  transform: translateY(3px);
+  transition: all 0.2s ease;
+}
+
+.ai-cat-pet-widget:hover .cat-action-toolbar {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.cat-tool-btn {
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 50%;
+  width: 26px;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.85rem;
+  cursor: pointer;
+  color: #CBD5E1;
+  transition: all 0.15s ease;
+  padding: 0;
+}
+
+.cat-tool-btn:hover {
+  background: rgba(0, 242, 254, 0.2);
+  border-color: #00F2FE;
+  transform: scale(1.15);
+}
+
+.cat-tool-btn.active {
+  background: rgba(255, 215, 0, 0.25);
+  border-color: #FFD700;
+}
+
+/* Minimized Docked Floating Paw Button */
+.cat-pet-minimized {
+  position: fixed;
+  bottom: 24px;
+  right: 28px;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, rgba(15, 23, 42, 0.95) 0%, rgba(30, 41, 59, 0.95) 100%);
+  border: 1px solid rgba(0, 242, 254, 0.4);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4), 0 0 12px rgba(0, 242, 254, 0.3);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  z-index: 1000;
+  transition: all 0.2s ease;
+}
+
+.cat-pet-minimized:hover {
+  transform: scale(1.12);
+  border-color: #00F5A0;
+  box-shadow: 0 0 16px rgba(0, 245, 160, 0.5);
+}
+
+.cat-mini-avatar {
+  font-size: 1.3rem;
+}
+
+.cat-mini-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #00F5A0;
+  box-shadow: 0 0 6px #00F5A0;
+  animation: pulseGlow 1.5s infinite;
+}
+
+/* Responsive adjustment for small mobile screens */
+@media (max-width: 600px) {
+  .ai-cat-pet-widget {
+    bottom: 80px;
+    right: 14px;
+    transform: scale(0.85);
+    transform-origin: bottom right;
+  }
+
+  .cat-speech-bubble {
+    right: 0;
+    max-width: 200px;
+  }
+
+  .cat-pet-minimized {
+    bottom: 80px;
+    right: 14px;
+  }
+}
+
+/* Walking bobbing animation for avatar */
+.cat-avatar-container.walking-anim {
+  animation: catWalkingBob 0.5s ease-in-out infinite alternate !important;
+}
+
+@keyframes catWalkingBob {
+  0% {
+    transform: translateY(0) rotate(-1.5deg);
+  }
+  100% {
+    transform: translateY(-5px) rotate(1.5deg);
+  }
+}
+
+/* Stepping Paws Animation */
+.cat-paws-group.stepping-paws .paw-left {
+  animation: pawStepLeft 0.4s ease-in-out infinite alternate;
+  transform-origin: 56px 118px;
+}
+
+.cat-paws-group.stepping-paws .paw-right {
+  animation: pawStepRight 0.4s ease-in-out infinite alternate;
+  transform-origin: 84px 118px;
+}
+
+@keyframes pawStepLeft {
+  0% {
+    transform: translateY(0) scaleY(1);
+  }
+  100% {
+    transform: translateY(-4px) scaleY(0.85);
+  }
+}
+
+@keyframes pawStepRight {
+  0% {
+    transform: translateY(-4px) scaleY(0.85);
+  }
+  100% {
+    transform: translateY(0) scaleY(1);
+  }
+}

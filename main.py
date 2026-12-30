@@ -163,7 +163,7 @@ def read_notes(command):
         return "Could not read notes at this time."
 
 
-def respond(command, file_data=None):
+def respond(command, file_data=None, cancel_event=None):
     """Process user command and return appropriate reply safely."""
     try:
         cmd_lower = command.lower().strip()
@@ -223,7 +223,7 @@ def respond(command, file_data=None):
 
         else:
             if 'brain' in globals() and hasattr(brain, 'think'):
-                return brain.think(command, file_data=file_data)
+                return brain.think(command, file_data=file_data, cancel_event=cancel_event)
             else:
                 return "Brain module not available."
     except Exception as e:
